@@ -242,7 +242,7 @@ function renderInfo(piece) {
         chip.setAttribute("aria-current", "true");
         chip.disabled = true;
       } else {
-        chip.addEventListener("click", () => show(p, { pushHistory: true }));
+        chip.addEventListener("click", () => show(p, { pushHistory: true, focusTitle: true }));
       }
       movementsChipsEl.appendChild(chip);
     });
@@ -264,7 +264,7 @@ function renderInfo(piece) {
       chip.type = "button";
       chip.className = "chip";
       chip.textContent = p.title;
-      chip.addEventListener("click", () => show(p, { pushHistory: true }));
+      chip.addEventListener("click", () => show(p, { pushHistory: true, focusTitle: true }));
       moreByChipsEl.appendChild(chip);
     });
     moreByEl.hidden = false;
@@ -401,7 +401,9 @@ stopsResetBtn.addEventListener("click", () => {
 
 /* ---- Show a piece -------------------------------------------------------- */
 
-function show(piece, { pushHistory = false, replaceUrl = true } = {}) {
+// focusTitle: the control that called show() is re-rendered or hidden by it (chips,
+// Browse rows, the last ← Back), so move focus to the new title instead of <body>.
+function show(piece, { pushHistory = false, replaceUrl = true, focusTitle = false } = {}) {
   if (!piece) return;
   clearTimeout(stopsDebounce);
   if (pushHistory && current) backStack.push(current.id);
@@ -434,6 +436,7 @@ function show(piece, { pushHistory = false, replaceUrl = true } = {}) {
     backStack.length ? window.history.pushState({ id: piece.id }, "", url)
                      : window.history.replaceState({ id: piece.id }, "", url);
   }
+  if (focusTitle) titleEl.focus();
 }
 
 function pickRandom() {
@@ -449,7 +452,7 @@ function goBack() {
   const prevId = backStack.pop();
   backBtn.hidden = backStack.length === 0;
   const piece = byId(prevId);
-  if (piece) show(piece, { pushHistory: false });
+  if (piece) show(piece, { pushHistory: false, focusTitle: backBtn.hidden });
 }
 
 /* ---- Browse / filter ------------------------------------------------------ */
@@ -504,8 +507,8 @@ function renderBrowseList() {
     row.querySelector(".browse-row-meta").textContent =
       [c ? c.name : p.composerId, p.genre].filter(Boolean).join(" · ");
     row.addEventListener("click", () => {
-      closeBrowse();
-      show(p, { pushHistory: true });
+      closeBrowse({ returnFocus: false });
+      show(p, { pushHistory: true, focusTitle: true });
     });
     li.appendChild(row);
     browseListEl.appendChild(li);
@@ -524,12 +527,13 @@ function openBrowse() {
   browseSearchEl.focus();
 }
 
-function closeBrowse() {
+function closeBrowse({ returnFocus = true } = {}) {
   browseEl.hidden = true;
   chantHeadEl.hidden = false;
   scoreCardEl.hidden = false;
   infoEl.hidden = false;
   actionsEl.hidden = false;
+  if (returnFocus) browseBtn.focus();
 }
 
 /* ---- Playback + follow-along highlight ----------------------------------- */
@@ -717,7 +721,7 @@ window.addEventListener("resize", () => {
 nextBtn.addEventListener("click", pickRandom);
 backBtn.addEventListener("click", goBack);
 browseBtn.addEventListener("click", openBrowse);
-browseCloseBtn.addEventListener("click", closeBrowse);
+browseCloseBtn.addEventListener("click", () => closeBrowse());
 browseSearchEl.addEventListener("input", renderBrowseList);
 browseComposerEl.addEventListener("change", renderBrowseList);
 browseGenreEl.addEventListener("change", renderBrowseList);
@@ -726,8 +730,10 @@ document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (e.key === "Escape" && !browseEl.hidden) { closeBrowse(); return; }
   if (e.key === "Escape" && !stopsPanel.hidden) {
+    const focusWasInside = stopsPanel.contains(document.activeElement);
     stopsPanel.hidden = true;
     stopsBtn.setAttribute("aria-expanded", "false");
+    if (focusWasInside) stopsBtn.focus();
     return;
   }
   if (typing) return;
