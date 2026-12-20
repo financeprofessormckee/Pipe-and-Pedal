@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="Pipe & Pedal — explore organ works. Read the opening bars, hear them played with the notes highlighting along, and wander between pieces by the same composer." />
   <title>Pipe &amp; Pedal — an organ explorer</title>
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
   <link rel="stylesheet" href="console-view.css?v=2" />
 </head>
 <body>
@@ -30,8 +30,8 @@
       </div>
       <div id="console-view" class="console-view"></div>
       <p class="hint score-play-hint">Click a note to play from there.</p>
-      <div id="audio-control" class="audio-control" aria-label="Full-piece playback" hidden></div>
-      <div id="stops-panel" class="stops-panel" aria-label="Organ registration" hidden>
+      <div id="audio-control" class="audio-control" role="group" aria-label="Full-piece playback" hidden></div>
+      <div id="stops-panel" class="stops-panel" role="group" aria-label="Organ registration" hidden>
         <p id="stops-hint" class="stops-hint"></p>
         <fieldset class="stops-group">
           <legend>Flues</legend>
@@ -103,6 +103,6 @@
   <script src="registration.js?v=1"></script>
   <script src="console-view.js?v=2"></script>
   <script src="console.js?v=3"></script>
-  <script src="app.js?v=17"></script>
+  <script src="app.js?v=18"></script>
 </body>
 </html>

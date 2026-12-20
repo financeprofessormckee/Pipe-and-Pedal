@@ -183,6 +183,20 @@ function renderScore(piece) {
       scoreEl.style.height = "";
       scoreEl.style.overflow = "";
     }
+    // Replace abcjs's generic "Sheet Music" label with one naming the piece.
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", `${full ? "Score of" : "Opening bars of"} ${piece.title}`);
+  }
+  // The whole score scrolls inside the card; make the scroller focusable so it
+  // can be scrolled from the keyboard in every browser.
+  if (full) {
+    scoreEl.setAttribute("tabindex", "0");
+    scoreEl.setAttribute("role", "region");
+    scoreEl.setAttribute("aria-label", `Whole score of ${piece.title}, scrollable`);
+  } else {
+    scoreEl.removeAttribute("tabindex");
+    scoreEl.removeAttribute("role");
+    scoreEl.setAttribute("aria-label", "Opening bars of the current organ piece");
   }
 
   // The console reads the same `abc` we just rendered, so the %%score it parses
