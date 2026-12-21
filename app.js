@@ -380,9 +380,11 @@ function setRegistration(stopIds) {
     if (mode === "full") {
       if (wasFullLoaded) {
         const position = synthControl.currentTime, playing = synthControl.running || synthControl.loading, warp = synthControl.warp;
+        const marks = synthControl.marks;
         synthControl.destroy();
         await buildSynthControl();
         synthControl.position = Math.min(position, synthControl.duration);
+        synthControl.setMarks(marks);
         await synthControl.setWarp(warp);
         if (playing) await synthControl.play();
       }

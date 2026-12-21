@@ -132,7 +132,13 @@ body {
 .full-transport label, .full-clock, .full-status { font-size: 0.82rem; }
 .full-clock { font-variant-numeric: tabular-nums; }
 .full-status { flex-basis: 100%; min-height: 1em; }
-.full-transport :focus-visible { outline: 2px solid #8c6321; outline-offset: 3px; }
+.full-repeat { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 4px; color: #6b4a2e; }
+.full-marks, .full-notice { font-size: 0.82rem; }
+.full-marks { font-variant-numeric: tabular-nums; }
+.full-notice { flex-basis: 100%; min-height: 1.3em; }
+.full-transport :focus-visible,
+.full-repeat :focus-visible { outline: 2px solid #8c6321; outline-offset: 3px; }
+@media (pointer: coarse) { .full-repeat button { min-height: 44px; } }
 .pp-console-svg { display: block; width: 100%; height: auto; }
 
 .pp-key { stroke: rgba(42, 20, 16, 0.45); stroke-width: 0.6; }

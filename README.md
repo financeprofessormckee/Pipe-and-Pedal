@@ -24,6 +24,10 @@ No accounts, no sign-in, nothing leaves your browser.
 - **Whole piece** opens a scrolling score with play/pause, seeking, and speed controls.
   Audio prepares eight seconds ahead instead of mixing the entire piece before
   playback. Changing registration preserves the current position and speed.
+- To repeat a passage in **Whole piece**, press **Set start** in its first bar and
+  **Set end** in its last bar. The marks move out to the bar lines, and the passage
+  repeats at any speed until you press **Clear repeat**, change pieces, or return to
+  the opening bars.
 - Desktop scores use up to 1200 pixels of page width; mobile keeps its compact
   layout. Resizing during whole-piece playback preserves the current position.
 - **🎲 Another piece** (or <kbd>N</kbd>) picks a new random work.

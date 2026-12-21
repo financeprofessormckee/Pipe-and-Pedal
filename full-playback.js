@@ -5,6 +5,7 @@
 // within a rolling eight-second window. Native sources share one audio clock.
 window.FullPlayback = (function () {
   const LOOKAHEAD = 8, RELEASE = 0.2, CACHE_LIMIT = 32 * 1024 * 1024;
+  const CUT = 0.02; // fade over the last 20 ms of a repeated passage, so the cut doesn't click
   const sampleFallbacks = new Map(); // some FluidR3 organ MP3s are entirely silent
 
   function secondsPerWhole(tune, audio) {
@@ -78,6 +79,42 @@ window.FullPlayback = (function () {
     });
     result.push({ type: "end", milliseconds: raw.totalDuration * unit * 1000 });
     return result;
+  }
+
+  // Where each bar begins, in seconds on the audio clock. abcjs's own measureStart
+  // flags are unusable for this: after a tie or rest they land mid-bar. One voice
+  // can also run off the others' bar lines, so keep a line only if at least half
+  // of the voices in play there agree on it.
+  function barLines(tune) {
+    const unit = secondsPerWhole(tune, tune.setUpAudio({}));
+    const voices = new Map(), lines = [0];
+    // Tuplets leave voices a fraction of a millisecond apart: count those as one line.
+    function lineAt(at) {
+      const known = lines.find((line) => Math.abs(line - at) < 0.005);
+      if (known === undefined) lines.push(at);
+      return known === undefined ? at : known;
+    }
+    (tune.lines || []).forEach((line) => (line.staff || []).forEach((staff, si) =>
+      (staff.voices || []).forEach((voice, vi) => {
+        const key = si + ":" + vi;
+        if (!voices.has(key)) voices.set(key, { opening: true, starts: new Set() });
+        const track = voices.get(key);
+        voice.forEach((el) => {
+          if (el.el_type === "bar") track.opening = true;
+          else if (el.el_type === "note" && el.duration && track.opening && el.currentTrackWholeNotes !== undefined) {
+            track.opening = false;
+            // A repeated bar carries one position for each time through.
+            (tune.noteStartSeconds ? [tune.noteStartSeconds(el)] : [].concat(el.currentTrackWholeNotes).map((at) => at * unit))
+              .forEach((at) => track.starts.add(lineAt(at)));
+          }
+        });
+      })));
+    const tracks = [...voices.values()].filter((v) => v.starts.size)
+      .map(({ starts }) => ({ starts, first: Math.min(...starts), last: Math.max(...starts) }));
+    return lines.filter((at) => {
+      const playing = tracks.filter((v) => v.first <= at && v.last >= at);
+      return at === 0 || playing.filter((v) => v.starts.has(at)).length * 2 >= playing.length;
+    }).sort((a, b) => a - b);
   }
 
   function hasSignal(buffer) {
@@ -202,6 +239,8 @@ window.FullPlayback = (function () {
       this.warp = 100; this.position = 0; this.running = false; this.loading = false; this.destroyed = false;
       this.generation = 0; this.sources = new Set(); this.scheduled = new Set(); this.cache = new Map();
       this.preparedUntil = 0; this.preparing = null; this.lastEvent = -1;
+      this.marks = { start: null, end: null }; // repeat marks, in score seconds (independent of speed)
+      this.notice = ""; // the last repeat message, for the transport to announce
       this.stats = { rendered: 0, peakBytes: 0, bytes: 0, firstReadyMs: 0 };
       this.setScore(tune, stops);
     }
@@ -209,7 +248,60 @@ window.FullPlayback = (function () {
       const seq = sequence(tune, stops);
       this.notes = seq.notes; this.duration = seq.duration;
       this.events = timing(tune, seq.tempo);
+      this.barLines = [...barLines(tune).filter((at) => at < this.duration - 1e-3), this.duration];
       this.lastEvent = -1;
+    }
+    // Both marks set means the passage repeats; there is no separate switch.
+    get repeating() { return this.marks.start !== null && this.marks.end !== null; }
+    get limit() { return this.repeating ? this.marks.end : this.duration; }
+    outsidePassage(position) { return this.repeating && (position < this.marks.start || position >= this.marks.end); }
+    // The seek bar has 1000 steps, so a drag to a bar line can land half a step to
+    // either side of it. Count that as being on the line.
+    get snapSlack() { return this.duration / 2000 + 1e-4; }
+    markStart() {
+      const position = this.currentTime + this.snapSlack;
+      const start = this.barLines.filter((at) => at <= position && at < this.duration).at(-1) || 0;
+      const dropped = this.marks.end !== null && this.marks.end <= start;
+      this.setMarks({ start, end: dropped ? null : this.marks.end },
+        dropped ? "Repeat start set. The old end was before it, so set a new end." :
+          this.marks.end === null ? "Repeat start set. Now set the end." : "Repeat start set.");
+    }
+    markEnd() {
+      const position = this.currentTime - this.snapSlack;
+      const end = this.barLines.find((at) => at >= position);
+      if (this.marks.start === null) { this.notice = "Set the start of the passage first."; this.notify(); return; }
+      if (end <= this.marks.start) { this.notice = "The end must come after the start."; this.notify(); return; }
+      this.setMarks({ start: this.marks.start, end }, "This passage will repeat.");
+    }
+    clearMarks() { this.setMarks({ start: null, end: null }, "Repeat cleared."); }
+    setMarks({ start, end }, notice = "") {
+      this.marks = { start, end }; this.notice = notice;
+      if ((this.running || this.loading) && this.outsidePassage(this.currentTime)) { this.restart(); return; }
+      this.scheduleCut(); this.notify();
+    }
+    // Everything sounding goes through one gain per run, so one fade cuts held
+    // notes (and any already scheduled past the mark) and is easy to take back.
+    scheduleCut() {
+      if (!this.running) return;
+      const gain = this.output.gain, now = this.context.currentTime;
+      gain.cancelScheduledValues(0); gain.setValueAtTime(1, now);
+      if (!this.repeating) return;
+      const end = this.anchor + (this.marks.end - this.position) * 100 / this.warp;
+      gain.setValueAtTime(1, Math.max(now, end - CUT));
+      gain.linearRampToValueAtTime(0, Math.max(now, end));
+    }
+    enterPassage(position) {
+      if (!this.outsidePassage(position)) return position;
+      this.notice = "Started from the repeated passage. Clear the repeat to play elsewhere.";
+      return this.marks.start;
+    }
+    // Go round again. Stay quiet when the opening is ready, so the button label and
+    // the live status don't change on every pass.
+    restart() {
+      const start = this.marks.start;
+      const quiet = this.windowNotes(start, Math.min(this.limit, start + LOOKAHEAD * this.warp / 100))
+        .every((n) => (this.cache.get(this.key(n)) || {}).buffer);
+      return this.playFrom(start, quiet);
     }
     get currentTime() {
       return Math.min(this.duration, this.running ? this.position + Math.max(0, this.context.currentTime - this.anchor) * this.warp / 100 : this.position);
@@ -218,7 +310,7 @@ window.FullPlayback = (function () {
     windowNotes(position, end) { return this.notes.filter((n) => n.start < end && n.start + n.length + RELEASE * this.warp / 100 > position); }
     notify(status = "") { if (!this.destroyed && this.callbacks.onState) this.callbacks.onState(this, status); }
     async prepare(position, token) {
-      const end = Math.min(this.duration, position + LOOKAHEAD * this.warp / 100);
+      const end = Math.min(this.limit, position + LOOKAHEAD * this.warp / 100);
       const needed = this.windowNotes(position, end);
       const jobs = [...new Map(needed.map((n) => [this.key(n), n])).entries()];
       let index = 0;
@@ -247,7 +339,10 @@ window.FullPlayback = (function () {
       if (token === this.generation && !this.destroyed) this.preparedUntil = Math.max(this.preparedUntil, end);
     }
     prune(position) {
-      const keep = new Set(this.windowNotes(position, position + LOOKAHEAD * this.warp / 100).map((n) => this.key(n)));
+      const ahead = LOOKAHEAD * this.warp / 100, wanted = this.windowNotes(position, position + ahead);
+      // Hold on to the opening of a repeated passage so each pass starts at once.
+      const opening = this.repeating ? this.windowNotes(this.marks.start, Math.min(this.marks.end, this.marks.start + ahead)) : [];
+      const keep = new Set([...wanted, ...opening].map((n) => this.key(n)));
       this.cache.forEach((entry, key) => {
         if (entry.buffer && !keep.has(key)) {
           this.stats.bytes -= entry.buffer.length * entry.buffer.numberOfChannels * 4;
@@ -256,7 +351,7 @@ window.FullPlayback = (function () {
       });
       // Active/scheduled buffers are retained by sources; limit only reusable extras.
       if (this.stats.bytes > CACHE_LIMIT) this.cache.forEach((entry, key) => {
-        if (this.stats.bytes > CACHE_LIMIT && entry.buffer && !this.windowNotes(position, position + 2 * this.warp / 100).some((n) => this.key(n) === key)) {
+        if (this.stats.bytes > CACHE_LIMIT && entry.buffer && ![...opening, ...this.windowNotes(position, position + 2 * this.warp / 100)].some((n) => this.key(n) === key)) {
           this.stats.bytes -= entry.buffer.length * entry.buffer.numberOfChannels * 4; this.cache.delete(key);
         }
       });
@@ -264,7 +359,7 @@ window.FullPlayback = (function () {
     schedule() {
       const position = this.currentTime, speed = this.warp / 100;
       this.notes.forEach((n, i) => {
-        if (this.scheduled.has(i) || n.start >= this.preparedUntil || n.start + n.length + RELEASE * speed <= position) return;
+        if (this.scheduled.has(i) || n.start >= Math.min(this.preparedUntil, this.limit) || n.start + n.length + RELEASE * speed <= position) return;
         const entry = this.cache.get(this.key(n));
         if (!entry || !entry.buffer) return;
         const source = this.context.createBufferSource(); source.buffer = entry.buffer;
@@ -275,7 +370,7 @@ window.FullPlayback = (function () {
           source.loop = true;
           source.loopStart = entry.buffer.sustainLoopStart; source.loopEnd = entry.buffer.sustainLoopEnd;
           if (offset >= source.loopEnd) offset = source.loopStart + (offset - source.loopStart) % (source.loopEnd - source.loopStart);
-          const gain = this.context.createGain(); gain.connect(this.context.destination); source.connect(gain);
+          const gain = this.context.createGain(); gain.connect(this.output); source.connect(gain);
           const end = at + n.length / speed;
           gain.gain.setValueAtTime(Math.max(0, Math.min(1, (end + RELEASE - now) / RELEASE)), Math.max(now, end));
           gain.gain.linearRampToValueAtTime(0, Math.max(now, end + RELEASE));
@@ -283,7 +378,7 @@ window.FullPlayback = (function () {
           source.releaseAt = Math.max(now, end + RELEASE);
         } else {
           if (offset >= entry.buffer.duration) { this.scheduled.add(i); return; }
-          source.connect(this.context.destination);
+          source.connect(this.output);
         }
         source.onended = () => { this.sources.delete(source); source.disconnect(); if (source.releaseGain) source.releaseGain.disconnect(); };
         this.sources.add(source); this.scheduled.add(i);
@@ -306,12 +401,13 @@ window.FullPlayback = (function () {
       this.lastError = error;
       this.pause(); this.notify("Couldn't play: " + error.message);
     }
-    async play() {
+    async play(quiet = false) {
       if (this.destroyed || this.running) return;
       const token = ++this.generation, began = performance.now();
       if (this.position >= this.duration) this.position = 0;
+      if (this.outsidePassage(this.position)) this.position = this.marks.start;
       this.preparedUntil = this.position; this.lastEvent = -1;
-      this.loading = true; this.notify("Loading sound…");
+      this.loading = true; if (!quiet) this.notify("Loading sound…");
       try {
         await this.context.resume();
         // Let abandoned renderers settle before using shared cache entries.
@@ -324,6 +420,8 @@ window.FullPlayback = (function () {
         this.preparing = null;
         this.stats.firstReadyMs = performance.now() - began;
         this.anchor = this.context.currentTime + 0.03; this.running = true; this.loading = false;
+        this.output = this.context.createGain(); this.output.connect(this.context.destination);
+        this.scheduleCut();
         this.schedule(); this.highlight(this.position); this.notify();
         this.interval = setInterval(() => this.tick(), 40);
       } catch (error) { if (token === this.generation && !this.destroyed) this.fail(error); }
@@ -331,6 +429,8 @@ window.FullPlayback = (function () {
     tick() {
       if (!this.running) return;
       const position = this.currentTime;
+      // Before highlighting, or the bar after the passage would flash.
+      if (this.repeating && position >= this.marks.end) { this.restart(); return; }
       this.highlight(position); this.notify();
       if (position >= this.duration) {
         if (this.context.currentTime < this.anchor + (this.duration - this.position) * 100 / this.warp + RELEASE) return;
@@ -338,7 +438,7 @@ window.FullPlayback = (function () {
         if (this.callbacks.onFinished) this.callbacks.onFinished();
         return;
       }
-      if (!this.preparing && this.preparedUntil - position < 4 * this.warp / 100 && this.preparedUntil < this.duration) {
+      if (!this.preparing && this.preparedUntil - position < 4 * this.warp / 100 && this.preparedUntil < this.limit) {
         const token = this.generation;
         this.prune(position);
         const work = this.prepare(position, token);
@@ -347,32 +447,34 @@ window.FullPlayback = (function () {
           if (token === this.generation && this.running) { this.preparing = null; this.schedule(); }
         }).catch((error) => { if (token === this.generation && !this.destroyed) this.fail(error); });
       }
-      if (position >= this.preparedUntil - 0.05 && this.preparedUntil < this.duration) {
+      if (position >= this.preparedUntil - 0.05 && this.preparedUntil < this.limit) {
         this.pause(); this.play(); // stop the clock while a slow connection buffers
       }
     }
-    pause() {
+    pause(quiet = false) {
       this.position = this.currentTime; this.running = false; this.loading = false; ++this.generation;
       clearInterval(this.interval);
       this.sources.forEach((source) => { try { source.stop(); source.disconnect(); if (source.releaseGain) source.releaseGain.disconnect(); } catch (_) {} });
-      this.sources.clear(); this.scheduled.clear(); this.notify();
+      this.sources.clear(); this.scheduled.clear();
+      if (this.output) { this.output.disconnect(); this.output = null; }
+      if (!quiet) this.notify();
     }
     async seek(fraction) {
       const playing = this.running || this.loading;
-      this.pause(); this.position = Math.max(0, Math.min(this.duration, fraction * this.duration));
+      this.pause(); this.position = this.enterPassage(Math.max(0, Math.min(this.duration, fraction * this.duration)));
       this.preparedUntil = this.position; this.lastEvent = -1;
       this.highlight(this.position); this.prune(this.position); this.notify();
       if (playing) await this.play();
     }
-    async playFrom(seconds) {
+    async playFrom(seconds, quiet = false) {
       if (this.destroyed || !Number.isFinite(seconds)) return;
       // No await between cancellation and the new play generation: a later
       // click must supersede this request even while samples are preparing.
-      this.pause();
-      this.position = Math.max(0, Math.min(this.duration, seconds));
+      this.pause(quiet);
+      this.position = this.enterPassage(Math.max(0, Math.min(this.duration, seconds)));
       this.preparedUntil = this.position; this.lastEvent = -1;
-      this.highlight(this.position); this.prune(this.position); this.notify();
-      await this.play();
+      this.highlight(this.position); this.prune(this.position); if (!quiet) this.notify();
+      await this.play(quiet);
     }
     async setWarp(warp) {
       const playing = this.running || this.loading;
@@ -392,10 +494,21 @@ window.FullPlayback = (function () {
       <span class="full-clock"></span>
       <label>Speed <input class="full-speed" type="number" min="25" max="300" step="5" value="100" aria-label="Playback speed percent">%</label>
       <span class="full-status" role="status" aria-live="polite"></span>
+    </div>
+    <div class="full-repeat" role="group" aria-label="Repeat a passage">
+      <button type="button" class="ghost full-mark-start">Set start</button>
+      <button type="button" class="ghost full-mark-end">Set end</button>
+      <button type="button" class="ghost full-mark-clear" disabled>Clear repeat</button>
+      <span class="full-marks"></span>
+      <span class="full-notice" role="status" aria-live="polite"></span>
     </div>`;
     const play = container.querySelector(".full-play"), seek = container.querySelector(".full-seek");
     const speed = container.querySelector(".full-speed"), status = container.querySelector(".full-status");
     const clock = container.querySelector(".full-clock");
+    const markStart = container.querySelector(".full-mark-start"), markEnd = container.querySelector(".full-mark-end");
+    const markClear = container.querySelector(".full-mark-clear");
+    const marks = container.querySelector(".full-marks"), notice = container.querySelector(".full-notice");
+    const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
     function format(seconds) { const s = Math.floor(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
     player.callbacks.onState = (p, message) => {
       play.textContent = p.loading ? "■ Cancel" : p.running ? "❚❚ Pause" : "▶ Play";
@@ -404,11 +517,21 @@ window.FullPlayback = (function () {
       seek.setAttribute("aria-valuetext", format(p.currentTime * 100 / p.warp) + " of " + format(p.duration * 100 / p.warp));
       clock.textContent = format(p.currentTime * 100 / p.warp) + " / " + format(p.duration * 100 / p.warp);
       speed.value = p.warp; status.textContent = message;
+      const { start, end } = p.marks, at = (seconds) => seconds === null ? "not set" : format(seconds * 100 / p.warp);
+      setText(marks, start === null && end === null ? "Repeat a passage: no marks set" : "Start " + at(start) + ", end " + at(end));
+      markClear.disabled = start === null && end === null;
+      setText(notice, p.notice);
     };
     play.addEventListener("click", () => player.running || player.loading ? player.pause() : player.play());
-    seek.addEventListener("change", () => player.seek(Number(seek.value) / 1000));
+    seek.addEventListener("change", () => {
+      player.seek(Number(seek.value) / 1000);
+      seek.value = Math.round(player.position / player.duration * 1000) || 0; // a repeat may have moved it
+    });
+    markStart.addEventListener("click", () => player.markStart());
+    markEnd.addEventListener("click", () => player.markEnd());
+    markClear.addEventListener("click", () => { player.clearMarks(); markStart.focus(); }); // it disables itself
     speed.addEventListener("change", () => player.setWarp(speed.value));
     player.notify();
   }
-  return { Player, mount, sequence, timing, hasSignal, sustainOrgan, renderNote, repairMix };
+  return { Player, mount, sequence, timing, barLines, hasSignal, sustainOrgan, renderNote, repairMix };
 })();
