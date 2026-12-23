@@ -48,6 +48,12 @@ Content lives in two files:
 > them with verified incipits imported from public-domain scores is Phase 5 of
 > [`ROADMAP.md`](ROADMAP.md). Read that first before extending the app.
 
+## Tests
+
+Run `node tests/playback-tests.cjs` from the repository root. The tests check note timing,
+repeats, speed, stops and the console layout against hand-worked examples, and that every
+score in `data/pieces.js` loads. They use only Node.js built-ins.
+
 ## What's bundled
 
 - [`vendor/abcjs-basic-min.js`](vendor/abcjs-basic-min.js): the [abcjs](https://abcjs.net)
