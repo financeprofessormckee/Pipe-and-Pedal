@@ -32,53 +32,71 @@ window.FullPlayback = (function () {
     return { notes, duration: audio.totalDuration * unit, tempo: audio.tempo };
   }
 
-  // abcjs's ordinary callbacks describe attacks/rests. Add actual releases and
-  // complete voice snapshots so seeking and held keys also work without a timer
-  // replaying the previous history. Registration does not change key pitches.
+  // What to light at each moment, in both playback modes. abcjs's own callbacks won't do:
+  // they let go of a tied note where its second half is printed, and they run on the drawn
+  // score's clock, which can drift from the audio. So take every time from the audio
+  // events. Those don't say which printed note a trill, mordent or grace note belongs to,
+  // so follow each voice: what it is sounding belongs to the last printed note it reached.
+  // Each event is a complete snapshot, so seeking and held keys work without replaying
+  // the previous history. Registration does not change key pitches.
   function timing(tune, tempo) {
     const base = tune.setTiming(tempo, 0);
     if (tune.playbackProfile === "bwv565") return base;
     const raw = tune.setUpAudio({}), unit = secondsPerWhole(tune, raw);
-    const owners = new Map(), geometry = new Map(), moments = new Map();
-    (tune.lines || []).forEach((line) => (line.staff || []).forEach((staff, si) =>
-      (staff.voices || []).forEach((voice, vi) => voice.forEach((el) => {
-        if (el.el_type === "note") owners.set(el.startChar, { el, staff: si, key: si + ":" + vi });
-      }))));
+    const drawn = new Map(), moments = new Map(), voices = [];
+    base.forEach((e) => (e.startCharArray || []).forEach((sc, i) =>
+      drawn.set(sc, { ...e, elements: [e.elements[i] || []] })));
     function at(seconds) {
       const key = Math.round(seconds * 1e6);
-      if (!moments.has(key)) moments.set(key, { seconds, starts: [], ends: [] });
+      if (!moments.has(key)) moments.set(key, { seconds, printed: [], starts: [], ends: [] });
       return moments.get(key);
     }
-    base.filter((e) => e.type !== "end").forEach((e) => {
-      at(e.milliseconds / 1000).source = e;
-      (e.startCharArray || []).forEach((sc, i) => geometry.set(sc, { ...e, elements: [e.elements[i] || []] }));
+    (tune.lines || []).forEach((line, li) => {
+      let track = 0; // abcjs makes one audio track per voice, in this order
+      (line.staff || []).forEach((staff, si) => (staff.voices || []).forEach((music, vi) => {
+        const voice = voices[track] = voices[track] || { key: si + ":" + vi, staff: si, el: null, sounding: new Set() };
+        track++;
+        music.forEach((el) => {
+          if (el.el_type !== "note" || el.currentTrackWholeNotes === undefined) return;
+          // A repeated bar carries one position for each time through.
+          [].concat(el.currentTrackWholeNotes).forEach((whole) => at(whole * unit).printed.push({ voice, el, line: li }));
+        });
+      }));
     });
-    raw.tracks.forEach((track) => track.forEach((n) => {
-      if (n.cmd !== "note" || !owners.has(n.startChar)) return;
-      const note = { ...n, owner: owners.get(n.startChar) };
-      at(n.start * unit).starts.push(note);
-      at((n.start + n.duration - Math.min(n.gap || 0, n.duration * 2 / 3)) * unit).ends.push(note);
+    raw.tracks.forEach((track, ti) => track.forEach((n) => {
+      if (n.cmd !== "note" || n.duration <= 0 || !voices[ti]) return;
+      // Slurred notes run a hair into the next one (a negative gap); let go as it starts.
+      const gap = Math.max(0, Math.min(n.gap || 0, n.duration * 2 / 3));
+      const start = at(n.start * unit), end = at((n.start + n.duration - gap) * unit);
+      if (start === end) return;
+      const note = { voice: voices[ti], pitch: n.pitch };
+      start.starts.push(note); end.ends.push(note);
     }));
-    const active = new Set(), result = [];
-    let last = base[0] || {};
-    [...moments.values()].sort((a, b) => a.seconds - b.seconds).forEach((m) => {
-      m.ends.forEach((n) => active.delete(n)); m.starts.forEach((n) => active.add(n));
-      if (m.source) last = m.source;
-      const voices = new Map(), refs = new Map();
-      active.forEach((n) => {
-        const owner = n.owner;
-        refs.set(owner.el.startChar, owner.el);
-        if (!voices.has(owner.key)) voices.set(owner.key, { key: owner.key, staff: owner.staff, pitches: [] });
-        voices.get(owner.key).pitches.push(n.pitch);
+    let last = {}, line = 0;
+    const result = [...moments.values()].sort((a, b) => a.seconds - b.seconds).map((m) => {
+      m.ends.forEach((note) => note.voice.sounding.delete(note));
+      m.starts.forEach((note) => note.voice.sounding.add(note));
+      m.printed.forEach((p) => {
+        if (p.el.pitches) p.voice.el = p.el;
+        if (p.voice === voices[0]) line = p.line; // the page follows the top voice
       });
-      result.push({ ...last, type: "event", milliseconds: m.seconds * 1000,
-        measureStart: !!(m.source && m.source.measureStart),
-        startCharArray: [...refs.keys()], endCharArray: [...refs.values()].map((el) => el.endChar),
-        elements: refs.size ? [...refs.keys()].flatMap((sc) => (geometry.get(sc) || {}).elements || []) : (m.source ? m.source.elements : []),
-        performedVoices: [...voices.values()] });
+      const first = m.printed[0], lit = voices.filter((voice) => voice.el && voice.sounding.size);
+      if (first) last = drawn.get(first.el.startChar) || {};
+      return { ...last, type: "event", line, milliseconds: m.seconds * 1000,
+        measureStart: !!(first && last.measureStart),
+        startCharArray: lit.map(({ el }) => el.startChar), endCharArray: lit.map(({ el }) => el.endChar),
+        // In a silence, show the rests.
+        elements: (lit.length ? lit : m.printed).flatMap(({ el }) => (drawn.get(el.startChar) || {}).elements || []),
+        performedVoices: lit.map(({ key, staff, sounding }) => ({ key, staff, pitches: Array.from(sounding, (note) => note.pitch) })) };
     });
     result.push({ type: "end", milliseconds: raw.totalDuration * unit * 1000 });
     return result;
+  }
+
+  // "Hear it" runs on abcjs's timer. Give it the events above in place of its own.
+  function follow(tune, events, eventCallback) {
+    const target = Object.assign(Object.create(tune), { noteTimings: events, setTiming: () => events });
+    return new window.ABCJS.TimingCallbacks(target, { eventCallback });
   }
 
   // Where each bar begins, in seconds on the audio clock. abcjs's own measureStart
@@ -533,5 +551,5 @@ window.FullPlayback = (function () {
     speed.addEventListener("change", () => player.setWarp(speed.value));
     player.notify();
   }
-  return { Player, mount, sequence, timing, barLines, hasSignal, sustainOrgan, renderNote, repairMix };
+  return { Player, mount, sequence, timing, follow, barLines, hasSignal, sustainOrgan, renderNote, repairMix };
 })();
