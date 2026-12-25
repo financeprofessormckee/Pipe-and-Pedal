@@ -301,24 +301,24 @@ test("every score loads, sounds and has the same number of bars in each voice", 
   });
 });
 
-/* ---- Known faults: remove `todo` when each is fixed ---------------------- */
+/* ---- Tuplets, tempo changes and source notation --------------------------- */
 
-test("voices stay together after a tuplet with one note", { todo: "issue #7" }, () => {
+test("voices stay together after a tuplet with one note", () => {
   same(starts(HEAD + "(3:2:1C3 D2|E4|]"), [0, 2, 4]);
 });
 
-test("voices stay together after a tuplet with uneven notes", { todo: "issue #7" }, () => {
+test("voices stay together after a tuplet with uneven notes", () => {
   same(starts(HEAD + "(3C3D2E|F4|]"), [0, 2, 3.333, 4]);
 });
 
-test("a voice with triplets still follows another voice's tempo change", { todo: "issue #7" }, () => {
+test("a voice with triplets still follows another voice's tempo change", () => {
   const triplets = "(3C/C/C/ (3C/C/C/ (3C/C/C/ (3C/C/C/|";
   const abc = voices(triplets + triplets + "C4|C4|]", "E4|E4|[Q:1/4=30]E4|E4|]");
   // The slower tempo starts at 8 seconds, so both last bars start at 16.
   same(starts(abc).filter((seconds) => seconds >= 8), [8, 16, 8, 16]);
 });
 
-test("abcjs can read every note and tempo in the scores", { todo: "issue #8" }, () => {
+test("abcjs can read every note and tempo in the scores", () => {
   const unread = scores.filter(({ abc }) =>
     (window.ABCJS.parseOnly(abc)[0].warnings || []).some((warning) => /Unknown character ignored|Unknown character '!'/.test(warning)));
   same(unread.map(({ name }) => name), []);
