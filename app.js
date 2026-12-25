@@ -637,11 +637,10 @@ async function play(startSeconds = 0) {
     synth = prepared;
 
     // Drive the note highlight off the same visualObj, started with the audio so
-    // the two stay aligned. eventCallback fires per note; null fires at the end.
-    timer = new window.ABCJS.TimingCallbacks(tune, {
-      eventCallback: highlightEvent,   // null at end of tune clears both views
-    });
+    // the two stay aligned. highlightEvent gets each event, then null at the end,
+    // which clears both views.
     const events = window.FullPlayback.timing(tune, audioTune.setUpAudio({}).tempo);
+    timer = window.FullPlayback.follow(tune, events, highlightEvent);
     synth.seek(startSeconds, "seconds");
     synth.start();
     timer.start(startSeconds, "seconds");

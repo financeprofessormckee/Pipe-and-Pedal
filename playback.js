@@ -318,8 +318,10 @@ window.Playback = (function () {
     }));
     return scoreNotes(tune).filter(({ el }) => el.pitches && el.pitches.length)
       .map(({ el }) => {
+        // Not currentTrackMilliseconds: abcjs works that out from the beat of the meter in
+        // force, so it is wrong throughout 6/4 and after a change such as 4/4 to 3/2.
         const printed = tune.noteStartSeconds ? tune.noteStartSeconds(el)
-          : Math.min(...[].concat(el.currentTrackMilliseconds)) / 1000;
+          : Math.min(...[].concat(el.currentTrackWholeNotes)) * unit;
         // Grace notes belong to their main note's group; start the ornament too.
         const seconds = el.gracenotes && !tune.noteStartSeconds
           ? Math.min(printed, attacks.get(el.startChar) ?? printed) : printed;
