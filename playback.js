@@ -240,8 +240,46 @@ window.Playback = (function () {
     return result;
   }
 
+  // abcjs mistimes three kinds of tuplet when it builds the audio: one holding
+  // a single note stretches every note after it, one with uneven notes ends
+  // with the wrong length, and rounding can leave a voice a hair off the beat,
+  // where it misses tempo changes. Give it each note's sounding length instead
+  // of the tuplet, on a grid that adds up exactly, then restore the score.
+  function exactTuplets(tune) {
+    const GRID = 1 << 20;
+    const sequence = tune.setUpAudio;
+    tune.setUpAudio = function (options) {
+      const saved = [], voices = new Map();
+      try {
+        scoreNotes(tune).forEach(({ el, key }) => {
+          if (el.rest && el.rest.type === "spacer") return;
+          const voice = voices.get(key) || { at: 0, scale: 1 };
+          voices.set(key, voice);
+          const { startTriplet, endTriplet, duration } = el;
+          if (startTriplet) voice.scale = el.tripletMultiplier;
+          const end = voice.at + duration * voice.scale;
+          if (voice.scale !== 1) {
+            saved.push([el, { startTriplet, endTriplet, duration }]);
+            el.duration = (Math.round(end * GRID) - Math.round(voice.at * GRID)) / GRID;
+            delete el.startTriplet;
+            delete el.endTriplet;
+          }
+          voice.at = end;
+          if (endTriplet) voice.scale = 1;
+        });
+        return sequence.call(this, options);
+      } finally {
+        saved.forEach(([el, values]) => Object.entries(values).forEach(([name, value]) => {
+          if (value !== undefined) el[name] = value;
+        }));
+      }
+    };
+    return tune;
+  }
+
   function prepare(tune, piece) {
-    if (!tune || piece.playbackProfile !== "bwv565") return tune;
+    if (!tune) return tune;
+    if (piece.playbackProfile !== "bwv565") return exactTuplets(tune);
     if (tune.playbackProfile === "bwv565") return tune;
     const notes = scoreNotes(tune);
     let performance = buildPerformance(plainAudio(tune, notes, {}), notes);
